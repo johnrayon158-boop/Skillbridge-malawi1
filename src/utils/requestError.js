@@ -62,6 +62,14 @@ export function classifyRequestError(error, { fallback = 'We could not load this
     }
   }
 
+  if (code === 'API_CONFIGURATION_ERROR') {
+    return {
+      category: 'configuration',
+      title: 'Career Assistant is not connected',
+      message: 'The site has an invalid API address. The site administrator must update its Vercel API URL settings and redeploy.',
+    }
+  }
+
   if (kind === 'ai' || /^AI_/.test(code) || /ai service|ai_unavailable|ai_invalid_response|gemini|model unavailable|temporarily unavailable|unable to get an answer/.test(details)) {
     return {
       category: 'ai',

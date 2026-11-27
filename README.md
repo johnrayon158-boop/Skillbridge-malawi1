@@ -35,7 +35,7 @@ Set these Vercel environment variables for the required environments, then redep
 - `RATE_LIMIT_HASH_SECRET` as a random secret.
 - `CORS_ALLOWED_ORIGINS` for any custom domains or external frontend origins. Vercel preview and production project domains are added from Vercel's runtime environment.
 
-Leave `VITE_API_BASE_URL` unset to use the Vercel API function. If the frontend uses a separately deployed Render API instead, set `VITE_API_BASE_URL` to that API's public HTTPS URL and add the exact Vercel frontend origin(s) to the Render API's `CORS_ALLOWED_ORIGINS`. The Vercel API health check is available at `/api/health`.
+Leave both `VITE_API_BASE_URL` and the legacy `VITE_AI_API_URL` unset to use the Vercel API function. Do not set either to `localhost` on Vercel: Vite embeds these values at build time, and an invalid value prevents the browser from sending API requests. If the frontend uses a separately deployed Render API instead, set `VITE_API_BASE_URL` to that API's public HTTPS URL and add the exact Vercel frontend origin(s) to the Render API's `CORS_ALLOWED_ORIGINS`. The Vercel API health check is available at `/api/health`.
 
 The Render blueprint currently uses its Free plan. Free web services can spin down when idle and take roughly a minute to cold-start; application-level timeout tuning cannot remove that hosting delay. Use an always-on Render plan for consistently low first-request latency. Production Gemini credentials and actual provider connectivity must be confirmed in the hosting dashboard and logs; they cannot be validated from this repository alone.
 

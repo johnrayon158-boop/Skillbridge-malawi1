@@ -149,7 +149,9 @@ function fetchAuthenticatedAiApi(url, options = {}) {
 }
 
 async function request(endpoint, payload = {}, apiPath = '/api/ai', signal, allowServerErrorMessage = false) {
-  if (!AI_API_BASE) throw new Error(API_CONFIGURATION_ERROR)
+  if (!AI_API_BASE) {
+    throw Object.assign(new Error(API_CONFIGURATION_ERROR), { code: 'API_CONFIGURATION_ERROR' })
+  }
   const response = await fetchAuthenticatedAiApi(`${AI_API_BASE}${apiPath}/${endpoint}`, {
     method: 'POST',
     headers: {

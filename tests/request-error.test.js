@@ -55,3 +55,14 @@ test('identifies non-JSON deployment responses and preserves their HTTP status',
   assert.equal(metadata.status, 503)
   assert.equal(metadata.code, 'API_NON_JSON_RESPONSE')
 })
+
+test('identifies an invalid deployed API base instead of reporting a Gemini outage', () => {
+  const error = Object.assign(new Error('Set VITE_API_BASE_URL to the deployed API URL.'), {
+    code: 'API_CONFIGURATION_ERROR',
+  })
+  const presentation = classifyRequestError(error, { kind: 'ai' })
+
+  assert.equal(presentation.category, 'configuration')
+  assert.equal(presentation.title, 'Career Assistant is not connected')
+  assert.match(presentation.message, /administrator must update/)
+})
