@@ -30,6 +30,22 @@ export function classifyRequestError(error, { fallback = 'We could not load this
     }
   }
 
+  if (code === 'AI_RATE_LIMIT') {
+    return {
+      category: 'ai',
+      title: 'The assistant is busy',
+      message: 'Please wait a moment, then try sending your message again.',
+    }
+  }
+
+  if (code === 'AI_TIMEOUT') {
+    return {
+      category: 'ai',
+      title: 'The assistant took too long to respond',
+      message: 'Your message is still available in this chat. Please try again shortly.',
+    }
+  }
+
   if (name === 'TypeError' || status === 0 || /pgrst00[0-9]|failed to fetch|network error|network unavailable|connection (refused|reset|failed|lost|timed? out|problem)|cannot reach|econn|timed? out|load failed|offline|fetcherror/.test(details)) {
     return {
       category: 'network',
@@ -46,7 +62,7 @@ export function classifyRequestError(error, { fallback = 'We could not load this
     }
   }
 
-  if (kind === 'ai' || /ai service|ai_unavailable|ai_invalid_response|gemini|model unavailable|temporarily unavailable|unable to get an answer/.test(details)) {
+  if (kind === 'ai' || /^AI_/.test(code) || /ai service|ai_unavailable|ai_invalid_response|gemini|model unavailable|temporarily unavailable|unable to get an answer/.test(details)) {
     return {
       category: 'ai',
       title: 'AI service temporarily unavailable',

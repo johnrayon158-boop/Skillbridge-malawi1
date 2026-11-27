@@ -1,6 +1,7 @@
 import { supabase } from './supabase'
 import { createDebugReference } from '../utils/requestError'
 import { API_CONFIGURATION_ERROR, resolveApiBaseUrl } from '../utils/apiBaseUrl.js'
+import { requestWithSessionRefresh } from '../utils/sessionRequest.js'
 
 const AI_API_BASE = resolveApiBaseUrl({
   apiBaseUrl: import.meta.env.VITE_API_BASE_URL,
@@ -13,7 +14,7 @@ const AI_API_BASE = resolveApiBaseUrl({
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const safeDate = (value) => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null
 
-async function readAiResponse(response, fallbackMessage) {
+async function readAiResponse(response, fallbackMessage, allowServerErrorMessage = false) {
   const requestId = response.headers.get('x-skillbridge-request-id') || undefined
   const contentType = response.headers.get('content-type') || ''
   const isJsonResponse = /application\/(?:[\w.-]+\+)?json\b/i.test(contentType)
@@ -46,7 +47,12 @@ async function readAiResponse(response, fallbackMessage) {
     const code = typeof payload.code === 'string'
       ? payload.code
       : response.status === 429 || response.status >= 500 ? 'AI_UNAVAILABLE' : ''
-    throw createRequestError(fallbackMessage, code)
+    const requestError = createRequestError(
+      allowServerErrorMessage && typeof payload.error === 'string' ? payload.error : fallbackMessage,
+      code,
+    )
+    if (isRecord(payload.data)) requestError.data = payload.data
+    throw requestError
   }
   if (!Object.hasOwn(payload, 'data')) {
     throw createRequestError('The SkillBridge AI service returned an incomplete response. Please try again later.', 'AI_INVALID_RESPONSE')
@@ -84,7 +90,23 @@ async function getAccessToken() {
   if (error || !data.session?.access_token) {
     throw new Error('Your session has expired. Please sign in again.')
   }
-  return data.session.access_token
+  const session = data.session
+  const nowSeconds = Math.floor(Date.now() / 1000)
+  if (Number.isFinite(session.expires_at) && session.expires_at <= nowSeconds + 60) {
+    const refreshed = await supabase.auth.refreshSession()
+    if (!refreshed.error && refreshed.data.session?.access_token) {
+      return refreshed.data.session.access_token
+    }
+    if (session.expires_at <= nowSeconds) {
+      throw new Error('Your session has expired. Please sign in again.')
+    }
+  }
+  return session.access_token
+}
+
+async function refreshAccessToken() {
+  const { data, error } = await supabase.auth.refreshSession()
+  return error ? null : data.session?.access_token || null
 }
 
 async function fetchAiApi(url, options) {
@@ -112,19 +134,32 @@ async function fetchAiApi(url, options) {
   }
 }
 
-async function request(endpoint, payload = {}, apiPath = '/api/ai') {
+function fetchAuthenticatedAiApi(url, options = {}) {
+  return requestWithSessionRefresh({
+    getToken: getAccessToken,
+    refreshToken: refreshAccessToken,
+    request: (token) => fetchAiApi(url, {
+      ...options,
+      headers: {
+        ...options.headers,
+        Authorization: `Bearer ${token}`,
+      },
+    }),
+  })
+}
+
+async function request(endpoint, payload = {}, apiPath = '/api/ai', signal, allowServerErrorMessage = false) {
   if (!AI_API_BASE) throw new Error(API_CONFIGURATION_ERROR)
-  const accessToken = await getAccessToken()
-  const response = await fetchAiApi(`${AI_API_BASE}${apiPath}/${endpoint}`, {
+  const response = await fetchAuthenticatedAiApi(`${AI_API_BASE}${apiPath}/${endpoint}`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${accessToken}`,
     },
     body: JSON.stringify(payload),
+    signal,
   })
 
-  return readAiResponse(response, 'AI recommendations are temporarily unavailable.')
+  return readAiResponse(response, 'AI recommendations are temporarily unavailable.', allowServerErrorMessage)
 }
 
 export const aiService = {
@@ -184,15 +219,12 @@ export const aiService = {
     return request('career-simulation', { studentId, ...context })
   },
 
-  async askCareerAssistant(studentId, message, context = {}, conversationId) {
-    return request('career-chat', { studentId, message, context, conversationId })
+  async askCareerAssistant(studentId, message, context = {}, conversationId, signal) {
+    return request('career-chat', { studentId, message, context, conversationId }, '/api/ai', signal, true)
   },
 
   async getCareerChatConversations(studentId) {
-    const accessToken = await getAccessToken()
-    const response = await fetchAiApi(`${AI_API_BASE}/api/ai/career-chat/conversations?studentId=${encodeURIComponent(studentId)}`, {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    })
+    const response = await fetchAuthenticatedAiApi(`${AI_API_BASE}/api/ai/career-chat/conversations?studentId=${encodeURIComponent(studentId)}`)
     const data = await readAiResponse(response, 'Unable to load chat history.')
     return Array.isArray(data?.conversations) ? data.conversations.filter((item) => (
       isRecord(item) && typeof item.id === 'string'
@@ -205,10 +237,7 @@ export const aiService = {
   },
 
   async getCareerChatConversation(studentId, conversationId) {
-    const accessToken = await getAccessToken()
-    const response = await fetchAiApi(`${AI_API_BASE}/api/ai/career-chat/conversations/${encodeURIComponent(conversationId)}?studentId=${encodeURIComponent(studentId)}`, {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    })
+    const response = await fetchAuthenticatedAiApi(`${AI_API_BASE}/api/ai/career-chat/conversations/${encodeURIComponent(conversationId)}?studentId=${encodeURIComponent(studentId)}`)
     const data = await readAiResponse(response, 'Unable to load this conversation.')
     if (!isRecord(data?.conversation) || typeof data.conversation.id !== 'string') {
       throw new Error('This conversation is unavailable or has invalid saved history.')
@@ -225,10 +254,8 @@ export const aiService = {
   },
 
   async deleteCareerChatConversation(studentId, conversationId) {
-    const accessToken = await getAccessToken()
-    const response = await fetchAiApi(`${AI_API_BASE}/api/ai/career-chat/conversations/${encodeURIComponent(conversationId)}?studentId=${encodeURIComponent(studentId)}`, {
+    const response = await fetchAuthenticatedAiApi(`${AI_API_BASE}/api/ai/career-chat/conversations/${encodeURIComponent(conversationId)}?studentId=${encodeURIComponent(studentId)}`, {
       method: 'DELETE',
-      headers: { Authorization: `Bearer ${accessToken}` },
     })
     return readAiResponse(response, 'Unable to delete this conversation.')
   },
@@ -274,10 +301,7 @@ export const aiService = {
   },
 
   async getCvAnalysisHistory() {
-    const token = await getAccessToken()
-    const response = await fetchAiApi(`${AI_API_BASE}/api/ai/cv-analysis/history`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })
+    const response = await fetchAuthenticatedAiApi(`${AI_API_BASE}/api/ai/cv-analysis/history`)
     const data = await readAiResponse(response, 'Unable to load CV analysis history.')
     return {
       documents: Array.isArray(data?.documents) ? data.documents.filter((item) => (
@@ -291,12 +315,10 @@ export const aiService = {
   },
 
   async analyzeCv(payload) {
-    const token = await getAccessToken()
-    const response = await fetchAiApi(`${AI_API_BASE}/api/ai/cv-analysis`, {
+    const response = await fetchAuthenticatedAiApi(`${AI_API_BASE}/api/ai/cv-analysis`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify(payload),
     })

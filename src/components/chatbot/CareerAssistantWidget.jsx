@@ -85,100 +85,6 @@ function summarizeContext(context = {}) {
   }
 }
 
-function buildLocalReply(message, context) {
-  const normalized = message.toLowerCase()
-  const summary = summarizeContext(context)
-  const recommendations = context.recommendations || []
-  const jobs = context.jobs || []
-  const applications = context.applications || []
-  const topCareer = recommendations[0]?.careers?.title || summary.career
-  const topSkills = recommendations[0]?.strong_skills || summary.skills || []
-  const missingSkills = [...new Set(recommendations.flatMap((item) => item?.missing_skills || []))]
-
-  if (normalized.includes('career') && (normalized.includes('suitable') || normalized.includes('choose') || normalized.includes('should'))) {
-    const careerList = recommendations.slice(0, 3).map((item) => item?.careers?.title).filter(Boolean)
-    const text = careerList.length
-      ? `Based on your profile, ${summary.programme}, and recent assessment evidence, the best-fit options for you are ${careerList.join(', ')}. Your strongest signals are ${topSkills.slice(0, 3).join(', ') || 'your current work and project experience'}, so I would suggest starting with ${careerList[0]} and building the gaps most relevant to that path.`
-      : `Based on the information available in your SkillBridge profile, your strongest fit is ${topCareer}. I recommend focusing on ${summary.skills.join(', ') || 'your current strengths'} and updating your profile if you want a more precise recommendation.`
-
-    return {
-      text: `${text} To keep improving, focus on the activities that strengthen your readiness and talk to your advisor or check the skills gap section for the next best step.`,
-      actions: [
-        { label: 'View recommended careers', to: '/student/career' },
-        { label: 'View skills gap', to: '/student/skills/gaps' },
-      ],
-    }
-  }
-
-  if (normalized.includes('skill') && (normalized.includes('learn') || normalized.includes('develop') || normalized.includes('should') || normalized.includes('missing'))) {
-    const learningSkills = missingSkills.length ? missingSkills : summary.missingSkills
-    const content = learningSkills.length
-      ? `Your current strengths are ${summary.skills.join(', ') || 'your existing knowledge'}, and the most relevant skills to build next are ${learningSkills.slice(0, 5).join(', ')}. I would prioritise these in order: ${learningSkills.slice(0, 3).join(', ')}. This will improve your readiness for ${topCareer}.`
-      : `Your profile shows a solid foundation in ${summary.skills.join(', ') || 'your current skills'}, and I would focus on deeper project work, portfolio evidence, and a few practical assessments to make your readiness stronger for ${topCareer}.`
-
-    return {
-      text: content,
-      actions: [
-        { label: 'Open skills gap', to: '/student/skills/gaps' },
-        { label: 'Explore learning', to: '/student/learning' },
-      ],
-    }
-  }
-
-  if (normalized.includes('interview')) {
-    const role = topCareer
-    const requirements = (jobs[0]?.job_skills || []).slice(0, 3).map((skill) => skill?.skills?.name || skill?.name || '').filter(Boolean)
-    const keySkills = requirements.length ? requirements : topSkills.slice(0, 3)
-    return {
-      text: `For ${role}, I would prepare around ${keySkills.join(', ') || 'your core job skills'}, and structure your answers using the STAR format: Situation, Task, Action, Result. Review your projects, explain the problem you solved, and practise concise answers about your strengths, teamwork, and learning mindset.`,
-      actions: [
-        { label: 'Prepare for interviews', to: '/student/interview-prep' },
-        { label: 'View jobs', to: '/student/jobs' },
-      ],
-    }
-  }
-
-  if (normalized.includes('job') || normalized.includes('apply')) {
-    const matchingJobs = jobs.slice(0, 3)
-    if (matchingJobs.length) {
-      const titles = matchingJobs.map((job) => job.title).join(', ')
-      return {
-        text: `The most relevant jobs currently visible in SkillBridge for your profile are ${titles}. Match your strengths to the job requirements, tailor your CV, and focus on roles that align with ${topCareer}. Your recent applications are ${applications.length ? applications.slice(0, 2).map((app) => `${app?.jobs?.title || 'a role'} (${app?.status || 'pending'})`).join(', ') : 'not yet fully tracked.'}`,
-        actions: [
-          { label: 'Find matching jobs', to: '/student/jobs' },
-          { label: 'Track applications', to: '/student/applications' },
-        ],
-      }
-    }
-
-    return {
-      text: `I do not see a direct match yet, but your profile is closest to ${topCareer}. I recommend improving your portfolio and skills gap before applying widely. Keep your profile complete and review the jobs section for roles that match your latest skills and evidence.`,
-      actions: [
-        { label: 'Update profile', to: '/student/profile' },
-        { label: 'Explore jobs', to: '/student/jobs' },
-      ],
-    }
-  }
-
-  if (normalized.includes('portfolio') || normalized.includes('cv') || normalized.includes('profile')) {
-    return {
-      text: `Your profile and portfolio are most valuable when they show evidence of the skills relevant to ${topCareer}. Strengthen your portfolio with recent projects, measurable results, and clear reflection on the tools you used. If your profile is incomplete, update education, skills, and project evidence so it matches your target role.`,
-      actions: [
-        { label: 'Update profile', to: '/student/profile' },
-        { label: 'Open portfolio', to: '/student/portfolio' },
-      ],
-    }
-  }
-
-  return {
-    text: `Here is the best next step based on your SkillBridge profile: focus on ${topCareer}, strengthen ${missingSkills.slice(0, 3).join(', ') || 'the current skill gaps'}, and keep building evidence through projects, assessments, and job applications. If you want, I can help you narrow this down to a specific target role or learning path.`,
-    actions: [
-      { label: 'View career roadmap', to: '/student/career' },
-      { label: 'Explore learning', to: '/student/learning' },
-    ],
-  }
-}
-
 export function CareerAssistantWidget() {
   const { user, profile } = useAuth()
   const [context, setContext] = useState(null)
@@ -192,7 +98,14 @@ export function CareerAssistantWidget() {
   const [error, setError] = useState('')
   const [historyFailure, setHistoryFailure] = useState(false)
   const [historyRetry, setHistoryRetry] = useState(0)
+  const [failedMessage, setFailedMessage] = useState(null)
   const scrollRef = useRef(null)
+  const activeRequestController = useRef(null)
+
+  useEffect(() => () => {
+    activeRequestController.current?.abort()
+    activeRequestController.current = null
+  }, [])
 
   useEffect(() => {
     if (!user?.id) return
@@ -285,27 +198,35 @@ export function CareerAssistantWidget() {
     return `Working with ${summaryLabel(context)}`
   }, [context])
 
-  const handleSend = async () => {
-    if (!input.trim() || sending || loadingHistory) return
+  const handleSend = async (messageToSend = input) => {
+    const question = String(messageToSend || '').trim()
+    if (!question || sending || loadingHistory || activeRequestController.current) return
 
     const nextMessage = {
       id: `user-${Date.now()}`,
       role: 'user',
       createdAt: new Date().toISOString(),
-      text: input.trim(),
+      text: question,
     }
 
-    setMessages((current) => [...current, nextMessage])
-    const question = input.trim()
+    const retryingFailedMessage = failedMessage?.question === question ? failedMessage : null
+    setMessages((current) => [
+      ...current.filter((message) => message.id !== retryingFailedMessage?.id),
+      nextMessage,
+    ])
+    setFailedMessage(null)
+    const controller = new AbortController()
+    activeRequestController.current = controller
     setInput('')
     setSending(true)
     setError('')
     setHistoryFailure(false)
 
     try {
-      const reply = await askCareerAssistant(question, context, user?.id, conversationId)
+      const reply = await askCareerAssistant(question, context, user?.id, conversationId, controller.signal)
       if (reply.conversationId) setConversationId(reply.conversationId)
       if (reply.conversations) setConversations(reply.conversations)
+      setFailedMessage(null)
       setMessages((current) => [...current, {
         id: `assistant-${Date.now()}`,
         role: 'assistant',
@@ -315,41 +236,34 @@ export function CareerAssistantWidget() {
         sources: reply.sources,
       }])
     } catch (requestError) {
-      const webSearchQuestion = /\b(job|jobs|internship|internships|intern|vacanc(?:y|ies)|opening|openings|hiring|job posting|employment|apprenticeship|placement|placements|graduate scheme|graduate program|recruiting)\b/i.test(question)
-      const careerQuestion = /\b(career|skill|interview|portfolio|cv|profile|application)\b/i.test(question)
-      const fallback = careerQuestion && !webSearchQuestion ? buildLocalReply(question, context) : null
-      if (fallback) {
-        setMessages((current) => [...current, {
-          id: `assistant-${Date.now()}`,
-          role: 'assistant',
-          createdAt: new Date().toISOString(),
-          text: fallback.text,
-          actions: fallback.actions,
-        }])
-        setError(requestError || new Error('AI is temporarily unavailable.'))
-        setHistoryFailure(false)
-        return
-      }
-
-      const failureMessage = webSearchQuestion
-        ? 'Live web search is temporarily unavailable. Please try again later.'
-        : "I'm temporarily unable to get an answer right now. Please try again shortly."
-      setError(requestError || Object.assign(new Error(failureMessage), { code: 'AI_UNAVAILABLE' }))
+      if (controller.signal.aborted) return
+      if (requestError?.data?.conversationId) setConversationId(requestError.data.conversationId)
+      if (Array.isArray(requestError?.data?.conversations)) setConversations(requestError.data.conversations)
+      setFailedMessage({ id: nextMessage.id, question })
+      setInput(question)
+      setError(requestError || Object.assign(new Error('The assistant is temporarily unavailable.'), { code: 'AI_UNAVAILABLE' }))
       setHistoryFailure(false)
-      setMessages((current) => [...current, {
-        id: `assistant-${Date.now()}`,
-        role: 'assistant',
-        createdAt: new Date().toISOString(),
-        text: failureMessage,
-      }])
     } finally {
-      setSending(false)
+      if (activeRequestController.current === controller) {
+        activeRequestController.current = null
+        setSending(false)
+      }
     }
   }
 
+  const abortActiveRequest = () => {
+    const controller = activeRequestController.current
+    if (!controller) return
+    activeRequestController.current = null
+    controller.abort()
+    setSending(false)
+  }
+
   const startNewConversation = () => {
+    abortActiveRequest()
     setConversationId(null)
     setError('')
+    setFailedMessage(null)
     setHistoryFailure(false)
     setMessages([
       {
@@ -368,8 +282,10 @@ export function CareerAssistantWidget() {
     }
     if (!user?.id || selectedId === conversationId) return
 
+    abortActiveRequest()
     setLoadingHistory(true)
     setError('')
+    setFailedMessage(null)
     setHistoryFailure(false)
     try {
       const result = await aiService.getCareerChatConversation(user.id, selectedId)
@@ -451,7 +367,7 @@ export function CareerAssistantWidget() {
             id="career-chat-history"
             value={conversationId || ''}
             onChange={(event) => selectConversation(event.target.value)}
-            disabled={loadingHistory || sending}
+            disabled={loadingHistory}
             className="min-w-0 max-w-40 flex-1 rounded-xl border border-slate-200 bg-white px-2 py-2 text-xs text-slate-700 sm:flex-none sm:max-w-56"
           >
             <option value="">New chat</option>
@@ -461,7 +377,7 @@ export function CareerAssistantWidget() {
               </option>
             ))}
           </select>
-          <Button type="button" variant="ghost" size="sm" onClick={startNewConversation} disabled={sending || loadingHistory} className="shrink-0 whitespace-nowrap text-slate-600 hover:bg-slate-200">
+          <Button type="button" variant="ghost" size="sm" onClick={startNewConversation} disabled={loadingHistory} className="shrink-0 whitespace-nowrap text-slate-600 hover:bg-slate-200">
             New chat
           </Button>
           <Button type="button" variant="ghost" size="sm" onClick={removeConversation} disabled={!conversationId || sending || loadingHistory} aria-label="Delete current chat" title="Delete current chat" className="px-2 text-rose-700 hover:bg-rose-50">
@@ -546,9 +462,13 @@ export function CareerAssistantWidget() {
         <div className="border-t border-rose-200 bg-rose-50 px-3 py-2 sm:px-4">
           <RequestError
             error={error}
+            kind="ai"
             fallback="We could not complete that request."
-            onRetry={historyFailure ? () => setHistoryRetry((count) => count + 1) : undefined}
-            retryLabel="Reload chat history"
+            onRetry={historyFailure
+              ? () => setHistoryRetry((count) => count + 1)
+              : failedMessage ? () => handleSend(failedMessage.question) : undefined}
+            retryLabel={historyFailure ? 'Reload chat history' : 'Retry message'}
+            hideTechnicalDetails
           />
         </div>
       ) : null}
@@ -559,6 +479,7 @@ export function CareerAssistantWidget() {
           <textarea
             id="career-assistant-input"
             rows={1}
+            maxLength={6000}
             enterKeyHint="send"
             value={input}
             onChange={(event) => setInput(event.target.value)}
@@ -582,19 +503,54 @@ export function CareerAssistantWidget() {
   )
 }
 
-async function askCareerAssistant(message, context, studentId, conversationId) {
+function compactCareerContext(context = {}) {
+  const profile = context.profile || {}
+  const student = Array.isArray(profile.student_profiles)
+    ? profile.student_profiles[0]
+    : profile.student_profiles || {}
+
+  return {
+    profile: {
+      student_profiles: [{
+        target_role: student.target_role || null,
+        district: student.district || null,
+        country: student.country || null,
+      }],
+    },
+    skills: (Array.isArray(context.skills) ? context.skills : []).slice(0, 10).map((row) => {
+      const skill = row?.skills || row?.skill || row || {}
+      return {
+        skills: {
+          name: skill.name,
+          aliases: Array.isArray(skill.aliases) ? skill.aliases.slice(0, 5) : [],
+          status: skill.status,
+          approval_status: skill.approval_status,
+          is_internal: skill.is_internal,
+        },
+      }
+    }),
+    recommendations: (Array.isArray(context.recommendations) ? context.recommendations : [])
+      .slice(0, 3)
+      .map((recommendation) => ({
+        strong_skills: Array.isArray(recommendation?.strong_skills) ? recommendation.strong_skills.slice(0, 6) : [],
+        missing_skills: Array.isArray(recommendation?.missing_skills) ? recommendation.missing_skills.slice(0, 6) : [],
+        careers: { title: recommendation?.careers?.title || null },
+      })),
+    jobs: (Array.isArray(context.jobs) ? context.jobs : []).slice(0, 3).map((job) => ({
+      title: job?.title,
+      location: job?.location,
+      employment_type: job?.employment_type,
+    })),
+  }
+}
+
+async function askCareerAssistant(message, context, studentId, conversationId, signal) {
   const payload = {
     studentId: studentId || context?.profile?.id,
-    context: {
-      profile: context?.profile,
-      skills: context?.skills || [],
-      recommendations: context?.recommendations || [],
-      jobs: context?.jobs || [],
-      applications: context?.applications || [],
-    }
+    context: compactCareerContext(context),
   }
 
-  const response = await aiService.askCareerAssistant(payload.studentId, message, payload.context, conversationId)
+  const response = await aiService.askCareerAssistant(payload.studentId, message, payload.context, conversationId, signal)
   if (response?.message || response?.answer || response?.text) {
     return {
       text: response.message || response.answer || response.text,

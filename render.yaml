@@ -19,5 +19,7 @@ services:
         sync: false
       - key: GEMINI_API_KEY
         sync: false
+      - key: GEMINI_REQUEST_TIMEOUT_MS
+        value: "25000"
       - key: RATE_LIMIT_HASH_SECRET
         generateValue: true

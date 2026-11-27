@@ -13,12 +13,21 @@ import {
   normalizeSkillGaps,
   parseGeminiJson,
 } from '../server/services/ai/responseSchemas.js'
-import { classifyGeminiProviderError, requestGeminiJson } from '../server/services/ai/geminiJson.js'
+import {
+  classifyGeminiProviderError,
+  DEFAULT_GEMINI_REQUEST_TIMEOUT_MS,
+  MAX_GEMINI_TRANSIENT_RETRIES,
+  parseGeminiRequestTimeout,
+  requestGeminiJson,
+  shouldTryNextGeminiModel,
+} from '../server/services/ai/geminiJson.js'
+import { buildCareerChatPrompt } from '../server/services/ai/careerChatPrompt.js'
 import { createAiRouteHandlers } from '../server/services/ai/aiRouteHandlers.js'
 import {
   calculateSkillGaps,
 } from '../server/services/ai/aiScoringService.js'
 import { createCareerRecommendationHandler } from '../server/services/ai/careerRecommendationHandler.js'
+import { requestWithSessionRefresh } from '../src/utils/sessionRequest.js'
 
 const jsonResponse = (payload, status = 200) => ({
   ok: status >= 200 && status < 300,
@@ -106,7 +115,8 @@ test('classifies Gemini authentication, permission, quota, and transient errors 
   const cases = [
     [401, 'UNAUTHENTICATED', 'provider_authentication'],
     [403, 'PERMISSION_DENIED', 'provider_permission'],
-    [429, 'RESOURCE_EXHAUSTED', 'provider_quota'],
+    [429, 'RESOURCE_EXHAUSTED', 'provider_rate_limit'],
+    [402, 'RESOURCE_EXHAUSTED', 'provider_quota'],
     [429, 'RATE_LIMIT_EXCEEDED', 'provider_rate_limit'],
     [404, 'MODEL_NOT_FOUND', 'model_not_found'],
     [503, 'UNAVAILABLE', 'provider_unavailable'],
@@ -123,6 +133,72 @@ test('classifies Gemini authentication, permission, quota, and transient errors 
     assert.equal(result.providerErrorCode, code)
     assert.doesNotMatch(JSON.stringify(result), /sensitive detail/)
   }
+})
+
+test('tries another Gemini model after transient transport failures but not permanent errors', () => {
+  assert.equal(shouldTryNextGeminiModel({ httpStatus: null, reason: 'timeout' }), true)
+  assert.equal(shouldTryNextGeminiModel({ httpStatus: null, reason: 'network_error' }), true)
+  assert.equal(shouldTryNextGeminiModel({ httpStatus: 404, reason: 'model_not_found' }), true)
+  assert.equal(shouldTryNextGeminiModel({ httpStatus: 503, reason: 'provider_unavailable' }), true)
+  assert.equal(shouldTryNextGeminiModel({ httpStatus: 503, reason: 'provider_quota' }), false)
+  assert.equal(shouldTryNextGeminiModel({ httpStatus: 401, reason: 'provider_authentication' }), false)
+  assert.equal(shouldTryNextGeminiModel({ httpStatus: 429, reason: 'provider_quota' }), false)
+})
+
+test('refreshes an expired session once after an API 401 and retries with the new token', async () => {
+  const tokens = []
+  let refreshCount = 0
+  const response = await requestWithSessionRefresh({
+    getToken: async () => 'expired-token',
+    refreshToken: async () => {
+      refreshCount += 1
+      return 'fresh-token'
+    },
+    request: async (token) => {
+      tokens.push(token)
+      return { status: token === 'expired-token' ? 401 : 200 }
+    },
+  })
+
+  assert.equal(response.status, 200)
+  assert.deepEqual(tokens, ['expired-token', 'fresh-token'])
+  assert.equal(refreshCount, 1)
+})
+
+test('does not refresh or retry successful API requests', async () => {
+  let refreshCount = 0
+  let requestCount = 0
+  const response = await requestWithSessionRefresh({
+    getToken: async () => 'current-token',
+    refreshToken: async () => {
+      refreshCount += 1
+      return 'fresh-token'
+    },
+    request: async () => {
+      requestCount += 1
+      return { status: 200 }
+    },
+  })
+
+  assert.equal(response.status, 200)
+  assert.equal(requestCount, 1)
+  assert.equal(refreshCount, 0)
+})
+
+test('preserves the original 401 if session refresh fails', async () => {
+  let requestCount = 0
+  const unauthorized = { status: 401 }
+  const response = await requestWithSessionRefresh({
+    getToken: async () => 'expired-token',
+    refreshToken: async () => null,
+    request: async () => {
+      requestCount += 1
+      return unauthorized
+    },
+  })
+
+  assert.equal(response, unauthorized)
+  assert.equal(requestCount, 1)
 })
 
 test('classifies network timeouts separately from other transport failures', async () => {
@@ -168,6 +244,195 @@ test('bounds Gemini retries to the remaining chat-generation deadline', async ()
     },
   })
   assert.ok(timeoutMs > 0 && timeoutMs <= 5000)
+
+  await requestGeminiJson({
+    prompt: 'Return JSON.',
+    deadlineAt: Date.now() + 40000,
+    validate: () => null,
+    send: async (_prompt, options) => {
+      timeoutMs = options.timeoutMs
+      return jsonResponse({ error: { status: 'UNAVAILABLE' } }, 503)
+    },
+  })
+  assert.equal(timeoutMs, DEFAULT_GEMINI_REQUEST_TIMEOUT_MS)
+})
+
+test('bounds configurable Gemini timeouts to the supported range', () => {
+  assert.equal(parseGeminiRequestTimeout(undefined), DEFAULT_GEMINI_REQUEST_TIMEOUT_MS)
+  assert.equal(parseGeminiRequestTimeout('30000'), 30000)
+  assert.equal(parseGeminiRequestTimeout('4999'), null)
+  assert.equal(parseGeminiRequestTimeout('30001'), null)
+  assert.equal(parseGeminiRequestTimeout('invalid'), null)
+})
+
+test('retries transient transport failures with bounded exponential backoff', async () => {
+  const retryDelays = []
+  let calls = 0
+  const result = await requestGeminiJson({
+    prompt: 'Return JSON.',
+    maxRetries: MAX_GEMINI_TRANSIENT_RETRIES,
+    validate: (value) => typeof value.message === 'string' ? value : null,
+    onRetry: ({ delayMs }) => retryDelays.push(delayMs),
+    send: async () => {
+      calls += 1
+      if (calls < 3) throw new TypeError('temporary network failure')
+      return jsonResponse(candidateResponse('{"message":"Recovered"}'))
+    },
+  })
+
+  assert.equal(result.status, 'ok')
+  assert.equal(result.retryCount, 2)
+  assert.equal(calls, 3)
+  assert.deepEqual(retryDelays, [250, 500])
+})
+
+test('does not retry invalid credentials or ignore a long Retry-After', async () => {
+  let calls = 0
+  const unauthorized = await requestGeminiJson({
+    prompt: 'Return JSON.',
+    maxRetries: 2,
+    validate: () => null,
+    send: async () => {
+      calls += 1
+      return jsonResponse({ error: { status: 'UNAUTHENTICATED' } }, 401)
+    },
+  })
+  assert.equal(unauthorized.reason, 'provider_authentication')
+  assert.equal(calls, 1)
+
+  calls = 0
+  const rateLimited = await requestGeminiJson({
+    prompt: 'Return JSON.',
+    maxRetries: 2,
+    validate: () => null,
+    send: async () => {
+      calls += 1
+      return {
+        ...jsonResponse({ error: { status: 'RATE_LIMIT_EXCEEDED' } }, 429),
+        headers: { get: (name) => name === 'retry-after' ? '2' : null },
+      }
+    },
+  })
+  assert.equal(rateLimited.reason, 'provider_rate_limit')
+  assert.equal(rateLimited.retryAfterMs, 2000)
+  assert.equal(calls, 1)
+})
+
+test('retries temporary Gemini 429 responses only within the configured retry budget', async () => {
+  const retryDelays = []
+  let calls = 0
+  const result = await requestGeminiJson({
+    prompt: 'Return JSON.',
+    maxRetries: 2,
+    validate: (value) => typeof value.message === 'string' ? value : null,
+    onRetry: ({ delayMs, reason }) => {
+      retryDelays.push({ delayMs, reason })
+    },
+    send: async () => {
+      calls += 1
+      if (calls < 3) return jsonResponse({ error: { status: 'RESOURCE_EXHAUSTED' } }, 429)
+      return jsonResponse(candidateResponse('{"message":"Recovered"}'))
+    },
+  })
+
+  assert.equal(result.status, 'ok')
+  assert.equal(result.retryCount, 2)
+  assert.equal(calls, 3)
+  assert.deepEqual(retryDelays, [
+    { delayMs: 250, reason: 'provider_rate_limit' },
+    { delayMs: 500, reason: 'provider_rate_limit' },
+  ])
+})
+
+test('cancels a transient retry during backoff and retries network failure while reading the body', async () => {
+  const controller = new AbortController()
+  let calls = 0
+  const pending = requestGeminiJson({
+    prompt: 'Return JSON.',
+    maxRetries: 2,
+    signal: controller.signal,
+    validate: () => null,
+    send: async () => {
+      calls += 1
+      throw new TypeError('temporary network failure')
+    },
+  })
+  setTimeout(() => controller.abort(), 10)
+  const cancelled = await pending
+  assert.equal(cancelled.reason, 'cancelled')
+  assert.equal(calls, 1)
+
+  calls = 0
+  const recovered = await requestGeminiJson({
+    prompt: 'Return JSON.',
+    maxRetries: 1,
+    validate: (value) => typeof value.message === 'string' ? value : null,
+    send: async () => {
+      calls += 1
+      if (calls === 1) {
+        return {
+          ...jsonResponse({}),
+          json: async () => { throw Object.assign(new Error('body interrupted'), { code: 'ECONNRESET' }) },
+        }
+      }
+      return jsonResponse(candidateResponse('{"message":"Recovered"}'))
+    },
+  })
+  assert.equal(recovered.status, 'ok')
+  assert.equal(calls, 2)
+})
+
+test('aborts a slow Gemini attempt and keeps concurrent retry budgets independent', async () => {
+  const slow = await requestGeminiJson({
+    prompt: 'Return JSON.',
+    timeoutMs: 20,
+    validate: () => null,
+    send: async (_prompt, { signal }) => new Promise((_resolve, reject) => {
+      const abort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+      signal.addEventListener('abort', abort, { once: true })
+      if (signal.aborted) abort()
+    }),
+  })
+  assert.equal(slow.reason, 'timeout')
+  assert.equal(slow.attempts, 1)
+
+  const requestCalls = [0, 0]
+  const concurrent = await Promise.all(requestCalls.map(async (_value, index) => requestGeminiJson({
+    prompt: `Request ${index}`,
+    maxRetries: 1,
+    validate: (value) => typeof value.message === 'string' ? value : null,
+    send: async () => {
+      requestCalls[index] += 1
+      if (requestCalls[index] === 1) throw new TypeError('temporary network failure')
+      return jsonResponse(candidateResponse(`{"message":"Recovered ${index}"}`))
+    },
+  })))
+  assert.deepEqual(requestCalls, [2, 2])
+  assert.deepEqual(concurrent.map((result) => result.retryCount), [1, 1])
+  assert.deepEqual(concurrent.map((result) => result.status), ['ok', 'ok'])
+})
+
+test('keeps Career Assistant prompts compact and excludes unrelated profile data', () => {
+  const prompt = buildCareerChatPrompt({
+    question: 'What should I learn next?',
+    summary: {
+      profile: { target_role: 'Developer', country: 'Malawi', email: 'private@example.test' },
+      currentSkills: Array.from({ length: 12 }, (_, index) => `Skill ${index}`),
+      strongSkills: ['Programming'],
+      missingSkills: ['Testing'],
+      relatedJobs: [{ title: 'Developer role' }],
+    },
+    conversationHistory: Array.from({ length: 7 }, (_, index) => ({
+      sender: index % 2 ? 'assistant' : 'user',
+      message: `History ${index} ${'x'.repeat(1200)}`,
+    })),
+  })
+
+  assert.doesNotMatch(prompt, /private@example\.test/)
+  assert.doesNotMatch(prompt, /Skill 11/)
+  assert.doesNotMatch(prompt, /History 0/)
+  assert.match(prompt, /History 6/)
+  assert.ok(prompt.length < 7000)
 })
 
 test('normalizes deterministic AI feature schemas and rejects malformed results', () => {

@@ -15,7 +15,15 @@ import { createAiRouteHandlers } from './services/ai/aiRouteHandlers.js'
 import { createCareerRecommendationHandler } from './services/ai/careerRecommendationHandler.js'
 import { isCvAnalysisProfileEligible } from './services/ai/cvAnalysisEligibility.js'
 import { buildCareerRecommendationRows } from './services/ai/careerRecommendationPersistence.js'
-import { requestGeminiJson } from './services/ai/geminiJson.js'
+import {
+  DEFAULT_GEMINI_REQUEST_TIMEOUT_MS,
+  MAX_GEMINI_TRANSIENT_RETRIES,
+  MAX_GEMINI_REQUEST_TIMEOUT_MS,
+  parseGeminiRequestTimeout,
+  requestGeminiJson,
+  shouldTryNextGeminiModel,
+} from './services/ai/geminiJson.js'
+import { buildCareerChatPrompt } from './services/ai/careerChatPrompt.js'
 import {
   buildAiRequestEvent,
   persistAiRequestEvent,
@@ -55,6 +63,21 @@ const port = Number(process.env.PORT || process.env.AI_API_PORT || env.PORT || e
 const supabaseUrl = env.VITE_SUPABASE_URL || env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL
 const supabaseServiceKey = env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY
 const geminiApiKey = env.GEMINI_API_KEY || env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY
+const configuredGeminiTimeout = process.env.GEMINI_REQUEST_TIMEOUT_MS ?? env.GEMINI_REQUEST_TIMEOUT_MS
+const parsedGeminiTimeout = parseGeminiRequestTimeout(configuredGeminiTimeout)
+const geminiRequestTimeoutMs = parsedGeminiTimeout ?? DEFAULT_GEMINI_REQUEST_TIMEOUT_MS
+const geminiChatDeadlineMs = 35000
+if (configuredGeminiTimeout && parsedGeminiTimeout === null) {
+  console.error('[api-config] Invalid GEMINI_REQUEST_TIMEOUT_MS; using the default.', {
+    minimumMs: 5000,
+    maximumMs: MAX_GEMINI_REQUEST_TIMEOUT_MS,
+  })
+}
+console.info('[api-config] Career chat timing configured.', {
+  requestTimeoutMs: geminiRequestTimeoutMs,
+  totalProviderTimeoutMs: geminiChatDeadlineMs,
+  maxTransientRetries: MAX_GEMINI_TRANSIENT_RETRIES,
+})
 const vercelOrigins = [process.env.VERCEL_URL, process.env.VERCEL_PROJECT_PRODUCTION_URL]
   .filter((host) => typeof host === 'string' && /^[A-Za-z0-9.-]+$/.test(host))
   .map((host) => `https://${host}`)
@@ -290,21 +313,13 @@ function profileSummary(profile = null) {
   if (!profile) return null
   const student = Array.isArray(profile.student_profiles) ? profile.student_profiles[0] : profile.student_profiles || {}
   return {
-    full_name: profile.full_name || null,
-    email: profile.email || null,
-    role: profile.role || null,
-    programme: student?.programme || student?.institution || null,
-    education_level: student?.education_level || null,
-    candidate_type: student?.candidate_type || null,
     target_role: student?.target_role || null,
-    career_goal: student?.career_goal || null,
     district: student?.district || null,
     country: student?.country || null,
-    interests: student?.interests || [],
   }
 }
 
-async function fetchStudentContext(studentId, context = {}) {
+async function fetchStudentContext(studentId, context = {}, includeJobs = false, req) {
   if (!studentId || !supabaseAdmin) {
     const visibleSkills = filterSelectableSkillRows(context.skills || [])
     return {
@@ -313,55 +328,60 @@ async function fetchStudentContext(studentId, context = {}) {
       recommendations: (context.recommendations || []).map((recommendation) =>
         filterRecommendationSkillNames(recommendation, visibleSkills),
       ),
-      jobs: context.jobs || [],
-      applications: context.applications || [],
+      jobs: includeJobs ? context.jobs || [] : [],
       assessments: context.assessments || [],
     }
   }
 
-  try {
-    const [profileResult, skillsResult, recommendationsResult, jobsResult, applicationsResult, visibleSkillsResult] = await Promise.all([
-      supabaseAdmin.from('profiles').select('*, student_profiles(*)').eq('id', studentId).maybeSingle(),
-      supabaseAdmin.from('user_skills').select('*, skills(*)').eq('user_id', studentId).order('created_at', { ascending: false }).limit(12),
-      supabaseAdmin.from('career_recommendations').select('*, careers(*)').eq('student_id', studentId).order('match_score', { ascending: false }).limit(3),
-      supabaseAdmin.from('jobs').select('id, title, description, location, employment_type, work_mode, salary_min, salary_max, employer_profiles(company_name)').eq('status', 'published').order('published_at', { ascending: false }).limit(4),
-      supabaseAdmin.from('applications').select('id, status, applied_at, updated_at, jobs(id, title, status)').eq('student_id', studentId).order('updated_at', { ascending: false }).limit(6),
-      supabaseAdmin.from('skills').select('name, aliases, status, approval_status, is_internal')
-        .eq('status', 'active').eq('approval_status', 'approved').eq('is_internal', false),
-    ])
-
-    const profile = profileResult.data || context.profile || null
-    const skills = filterSelectableSkillRows(skillsResult.data || context.skills || [])
-    const visibleSkills = visibleSkillsResult.data || []
-    const recommendations = (recommendationsResult.data || context.recommendations || []).map((recommendation) =>
-      filterRecommendationSkillNames(recommendation, visibleSkills),
-    )
-    const jobs = jobsResult.data || context.jobs || []
-    const applications = applicationsResult.data || context.applications || []
-
-    return {
-      profile,
-      skills,
-      recommendations,
-      jobs,
-      applications,
-      assessments: context.assessments || [],
-      portfolio: context.portfolio || null,
-      employerFeedback: context.employerFeedback || [],
+  const queryNames = ['profile', 'skills', 'recommendations', 'jobs', 'visibleSkills']
+  const queryResults = await Promise.allSettled([
+    supabaseAdmin.from('profiles').select('student_profiles(target_role, district, country)').eq('id', studentId).maybeSingle(),
+    supabaseAdmin.from('user_skills').select('skills(name, aliases, status, approval_status, is_internal)').eq('user_id', studentId).order('created_at', { ascending: false }).limit(12),
+    supabaseAdmin.from('career_recommendations').select('strong_skills, missing_skills, careers(title)').eq('student_id', studentId).order('match_score', { ascending: false }).limit(3),
+    includeJobs
+      ? supabaseAdmin.from('jobs').select('title, location, employment_type').eq('status', 'published').order('published_at', { ascending: false }).limit(3)
+      : Promise.resolve({ data: [], error: null }),
+    supabaseAdmin.from('skills').select('name, aliases, status, approval_status, is_internal')
+      .eq('status', 'active').eq('approval_status', 'approved').eq('is_internal', false),
+  ])
+  const failedSources = []
+  const results = queryResults.map((settled, index) => {
+    const result = settled.status === 'fulfilled' ? settled.value : null
+    const error = settled.status === 'rejected' ? settled.reason : result?.error
+    if (error) {
+      failedSources.push({
+        source: queryNames[index],
+        code: typeof error.code === 'string' && /^[A-Z0-9_-]{2,40}$/i.test(error.code)
+          ? error.code
+          : undefined,
+      })
     }
-  } catch {
-    const visibleSkills = filterSelectableSkillRows(context.skills || [])
-    return {
-      profile: context.profile || null,
-      skills: visibleSkills,
-      recommendations: (context.recommendations || []).map((recommendation) =>
-        filterRecommendationSkillNames(recommendation, visibleSkills),
-      ),
-      jobs: context.jobs || [],
-      applications: context.applications || [],
-      assessments: context.assessments || [],
-      employerFeedback: context.employerFeedback || [],
-    }
+    return error ? { data: null } : result
+  })
+  if (failedSources.length) {
+    console.warn('[ai] Some career chat profile context could not be loaded.', {
+      requestId: req?.skillbridgeRequestId,
+      failedSources,
+    })
+  }
+
+  const [profileResult, skillsResult, recommendationsResult, jobsResult, visibleSkillsResult] = results
+  const profile = profileResult?.data || context.profile || null
+  const skills = filterSelectableSkillRows(skillsResult?.data || context.skills || [])
+  const visibleSkills = visibleSkillsResult?.data || filterSelectableSkillRows(context.skills || [])
+  const recommendations = (recommendationsResult?.data || context.recommendations || []).map((recommendation) =>
+    filterRecommendationSkillNames(recommendation, visibleSkills),
+  )
+  const jobs = includeJobs ? jobsResult?.data || context.jobs || [] : []
+
+  return {
+    profile,
+    skills,
+    recommendations,
+    jobs,
+    assessments: context.assessments || [],
+    portfolio: context.portfolio || null,
+    employerFeedback: context.employerFeedback || [],
   }
 }
 
@@ -370,7 +390,6 @@ function buildContextSummary(context = {}) {
   const skills = Array.isArray(context.skills) ? context.skills : []
   const recommendations = Array.isArray(context.recommendations) ? context.recommendations : []
   const jobs = Array.isArray(context.jobs) ? context.jobs : []
-  const applications = Array.isArray(context.applications) ? context.applications : []
   const summarySkills = skills.slice(0, 10).map((skill) => skill?.skills?.name || skill?.name || skill?.skill_name).filter(Boolean)
   const strongSkills = recommendations[0]?.strong_skills || []
   const missingSkills = [...new Set(recommendations.flatMap((item) => item?.missing_skills || []))]
@@ -381,8 +400,7 @@ function buildContextSummary(context = {}) {
     targetCareer: profileSummary(profile)?.target_role || recommendations[0]?.careers?.title || null,
     strongSkills: strongSkills.slice(0, 6),
     missingSkills: missingSkills.slice(0, 6),
-    relatedJobs: jobs.slice(0, 3).map((job) => ({ id: job.id, title: job.title, location: job.location, employment_type: job.employment_type })),
-    applications: applications.slice(0, 4).map((application) => ({ status: application.status, title: application.jobs?.title || 'Role application' })),
+    relatedJobs: jobs.slice(0, 3).map((job) => ({ title: job.title, location: job.location, employment_type: job.employment_type })),
   }
 }
 
@@ -492,7 +510,7 @@ async function getRecentMessages(conversationId) {
     .select('sender, message, created_at')
     .eq('conversation_id', conversationId)
     .order('created_at', { ascending: false })
-    .limit(12)
+    .limit(4)
 
   if (error) throw error
   return (Array.isArray(data) ? data : [])
@@ -1722,108 +1740,161 @@ async function handleCvAnalysis(req, res) {
   }
 }
 
-async function generateGeminiReply(question, summary, conversationHistory = [], req) {
-  const providerDeadline = Date.now() + 30000
-  const needsLiveJobs = isJobSearchQuestion(question)
-  const prompt = `
-You are SkillBridge Assistant, a helpful general-purpose AI assistant available through SkillBridge Malawi.
+function createCareerAssistantProviderError(result) {
+  const reason = result?.reason || 'provider_unavailable'
+  const error = new Error(reason)
+  error.name = 'CareerAssistantProviderError'
+  error.providerReason = reason
+  error.retryAfterMs = result?.retryAfterMs
 
-Rules:
-- Answer the user's actual question, including questions unrelated to careers or SkillBridge.
-- For job or internship questions, use Google Search to find current postings on the web. Search across multiple reputable sources, prioritising Malawi if the user has not specified a location, and include remote roles where relevant.
-- For job and internship results, provide the role, employer when verified, location/work mode, deadline or posting date when stated, a concise fit/application note, and clickable source URLs. Do not present unverified or expired postings as active; say when dates or availability cannot be confirmed.
-- Help users apply by suggesting next steps and drafting tailored CV bullets, cover letters, or application answers when requested. Never claim to have submitted an application or do so on the user's behalf.
-- Use the verified platform data only when it is relevant to the question. Do not imply platform data verifies facts it does not contain.
-- Do not fabricate user-specific data, jobs, employers, skills, qualifications, or platform features.
-- For general knowledge questions, answer normally and clearly. State uncertainty when relevant and ask a concise follow-up only when needed.
-- Keep the tone friendly, clear, and useful; adapt the level of detail to the request.
-- Suggest SkillBridge modules only when relevant. For unrelated questions, return an empty actions array.
-- Do not claim guaranteed employment or guaranteed success.
-- General career advice is allowed, but clearly distinguish it from facts about the user's profile or SkillBridge listings.
-- When live web search is used, include source URLs in the answer and return any source links separately in the JSON "sources" array.
-
-User question: ${question}
-
-Verified context:
-${JSON.stringify(summary, null, 2)}
-
-Recent conversation history:
-${JSON.stringify(conversationHistory.slice(-6), null, 2)}
-
-Return only valid JSON in this format:
-{
-  "message": "the answer to the user's question",
-  "actions": [{ "label": "Action label", "to": "/student/allowed-route" }],
-  "sources": [{ "title": "Source title", "url": "https://source.example/job" }]
-}
-Use an empty actions array when no SkillBridge action is relevant, and an empty sources array if there are no web sources. Only use these routes in actions: /student/career, /student/skills/gaps, /student/jobs, /student/interview-prep, /student/profile, /student/modules, /student/learning, /student/applications, /student/portfolio.
-  `.trim()
-
-  if (needsLiveJobs) {
-    if (geminiApiKey) {
-      const generated = await requestGeminiJson({
-        prompt: `${prompt}\n\nThe current date is ${new Date().toISOString().slice(0, 10)}. Search the web now for current opportunities relevant to this request. Include the original source URL for each listing.`,
-        validate: normalizeChatResponse,
-        deadlineAt: providerDeadline,
-        send: (input, { timeoutMs }) => fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': geminiApiKey,
-          },
-          body: JSON.stringify({
-            model: 'gemini-3.8-flash',
-            input,
-            tools: [{ type: 'google_search' }],
-          }),
-          signal: AbortSignal.timeout(timeoutMs),
-        }),
-      })
-      updateAiProviderMetadata(req, generated, 'gemini-3.8-flash')
-      if (generated.value) {
-        const sources = normalizeChatResponse({
-          message: generated.value.message,
-          actions: generated.value.actions,
-          sources: [...generated.sources, ...generated.value.sources],
-        }).sources
-        return {
-          ...generated.value,
-          actions: generated.value.actions.length ? generated.value.actions : buildActions(question, summary),
-          sources,
-          status: 'ok',
-          model: generated.model || 'Gemini',
-        }
-      }
-      console.warn('[ai] Career chat web-search response was not usable.', {
-        requestId: req?.skillbridgeRequestId,
-        model: generated.model || 'gemini-3.8-flash',
-        responseId: generated.responseId,
-        httpStatus: generated.httpStatus,
-        reason: generated.reason,
-        providerErrorCode: generated.providerErrorCode,
-      })
-    } else {
-      console.warn('[ai] Career chat web search provider is not configured.')
-      setAiFallbackMetadata(req)
-    }
-
-    const fallback = await searchFallbackJobFeeds(question, summary)
-    return { ...fallback, status: 'fallback', model: 'deterministic-fallback' }
+  if (reason === 'timeout') {
+    error.statusCode = 504
+    error.code = 'AI_TIMEOUT'
+    error.safeMessage = 'The assistant took too long to respond. Your message is still here; please try again.'
+  } else if (reason === 'provider_rate_limit') {
+    error.statusCode = 429
+    error.code = 'AI_RATE_LIMIT'
+    error.safeMessage = 'The assistant is busy. Please wait a moment, then try again.'
+  } else if (reason === 'provider_not_configured') {
+    error.statusCode = 503
+    error.code = 'AI_NOT_CONFIGURED'
+    error.safeMessage = 'The assistant is temporarily unavailable. Please try again later.'
+  } else if (['provider_authentication', 'provider_permission'].includes(reason)) {
+    error.statusCode = 503
+    error.code = 'AI_PROVIDER_CONFIGURATION'
+    error.safeMessage = 'The assistant is temporarily unavailable. Please try again later.'
+  } else if (reason === 'provider_quota') {
+    error.statusCode = 503
+    error.code = 'AI_QUOTA'
+    error.safeMessage = 'The assistant is temporarily unavailable. Please try again later.'
+  } else {
+    error.statusCode = 503
+    error.code = 'AI_UNAVAILABLE'
+    error.safeMessage = 'The assistant is temporarily unavailable. Please try again shortly.'
   }
+  return error
+}
+
+function createClientDisconnectSignal(req, res) {
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  const onResponseClose = () => {
+    if (!res.writableEnded) abort()
+  }
+
+  req.once('aborted', abort)
+  res.once('close', onResponseClose)
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      req.off('aborted', abort)
+      res.off('close', onResponseClose)
+    },
+  }
+}
+
+function logGeminiRetry(req, model) {
+  return ({ attempt, delayMs, reason, httpStatus, providerErrorCode }) => {
+    console.warn('[ai] Retrying Gemini career chat request.', {
+      requestId: req?.skillbridgeRequestId,
+      model,
+      attempt,
+      reason,
+      httpStatus,
+      providerErrorCode,
+      retryDelayMs: delayMs,
+    })
+  }
+}
+
+async function generateGeminiReply(question, summary, conversationHistory = [], req, signal) {
+  const providerDeadline = Date.now() + geminiChatDeadlineMs
+  const needsLiveJobs = isJobSearchQuestion(question)
+  const prompt = buildCareerChatPrompt({
+    question,
+    summary,
+    conversationHistory,
+    needsLiveJobs,
+  })
 
   if (!geminiApiKey) {
     setAiFallbackMetadata(req)
-    return buildCareerAssistantFallback(question, summary)
+    throw createCareerAssistantProviderError({ reason: 'provider_not_configured' })
   }
 
-  const modelCandidates = ['gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite']
+  if (needsLiveJobs) {
+    const model = 'gemini-3.8-flash'
+    const generated = await requestGeminiJson({
+      prompt,
+      validate: normalizeChatResponse,
+      deadlineAt: providerDeadline,
+      timeoutMs: geminiRequestTimeoutMs,
+      maxRetries: MAX_GEMINI_TRANSIENT_RETRIES,
+      signal,
+      onRetry: logGeminiRetry(req, model),
+      send: (input, { signal: requestSignal }) => fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': geminiApiKey,
+        },
+        body: JSON.stringify({
+          model,
+          input,
+          tools: [{ type: 'google_search' }],
+        }),
+        signal: requestSignal,
+      }),
+    })
+    updateAiProviderMetadata(req, generated, model)
+    if (generated.value) {
+      const sources = normalizeChatResponse({
+        message: generated.value.message,
+        actions: generated.value.actions,
+        sources: [...generated.sources, ...generated.value.sources],
+      }).sources
+      return {
+        ...generated.value,
+        actions: generated.value.actions.length ? generated.value.actions : buildActions(question, summary),
+        sources,
+        status: 'ok',
+        model: generated.model || model,
+      }
+    }
+
+    if (generated.reason === 'cancelled' || signal?.aborted) {
+      throw createCareerAssistantProviderError(generated)
+    }
+
+    console.warn('[ai] Career chat web-search response was not usable.', {
+      requestId: req?.skillbridgeRequestId,
+      model: generated.model || model,
+      responseId: generated.responseId,
+      httpStatus: generated.httpStatus,
+      reason: generated.reason,
+      providerErrorCode: generated.providerErrorCode,
+      attempts: generated.attempts,
+      retryCount: generated.retryCount,
+      durationMs: generated.durationMs,
+    })
+    const fallback = await searchFallbackJobFeeds(question, summary)
+    return { ...fallback, status: 'fallback', model: 'deterministic-job-feed-fallback' }
+  }
+
+  const modelCandidates = ['gemini-3.5-flash-lite', 'gemini-3.8-flash']
+  let lastResult = null
+  let retriesRemaining = MAX_GEMINI_TRANSIENT_RETRIES
 
   for (const model of modelCandidates) {
     const generated = await requestGeminiJson({
       prompt,
       validate: normalizeChatResponse,
       deadlineAt: providerDeadline,
-      send: (input, { timeoutMs }) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      timeoutMs: geminiRequestTimeoutMs,
+      maxRetries: retriesRemaining,
+      signal,
+      onRetry: logGeminiRetry(req, model),
+      send: (input, { signal: requestSignal }) => fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1833,13 +1904,14 @@ Use an empty actions array when no SkillBridge action is relevant, and an empty 
           contents: [{ role: 'user', parts: [{ text: input }] }],
           generationConfig: {
             temperature: 0.4,
-            maxOutputTokens: 1200,
+            maxOutputTokens: 800,
             responseMimeType: 'application/json',
           },
         }),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: requestSignal,
       }),
     })
+    retriesRemaining = Math.max(0, retriesRemaining - (generated.retryCount || 0))
     updateAiProviderMetadata(req, generated, model)
     if (generated.value) {
       return {
@@ -1850,6 +1922,7 @@ Use an empty actions array when no SkillBridge action is relevant, and an empty 
       }
     }
 
+    lastResult = generated
     console.warn('[ai] Career chat response was not usable.', {
       requestId: req?.skillbridgeRequestId,
       model,
@@ -1857,30 +1930,21 @@ Use an empty actions array when no SkillBridge action is relevant, and an empty 
       httpStatus: generated.httpStatus,
       reason: generated.reason,
       providerErrorCode: generated.providerErrorCode,
+      attempts: generated.attempts,
+      retryCount: generated.retryCount,
+      durationMs: generated.durationMs,
     })
-    if (generated.httpStatus !== 404 && generated.httpStatus !== 503) break
+    if (!shouldTryNextGeminiModel(generated)) break
   }
 
-  return buildCareerAssistantFallback(question, summary)
-}
-
-function buildCareerAssistantFallback(question, summary) {
-  const skills = Array.isArray(summary.currentSkills) ? summary.currentSkills.slice(0, 5) : []
-  const targetCareer = typeof summary.targetCareer === 'string' ? summary.targetCareer : ''
-  const details = [
-    skills.length ? `Your recorded skills include ${skills.join(', ')}.` : 'Your profile does not yet list any skills to use for personalized guidance.',
-    targetCareer ? `Your current target occupation or leading career recommendation is ${targetCareer}.` : 'Add a target occupation and skills to your profile to get more specific recommendations.',
-  ]
-  return {
-    message: `AI guidance is temporarily unavailable. ${details.join(' ')} You can still review your career matches, skills gaps, and learning resources in SkillBridge.`,
-    actions: buildActions(question, summary),
-    sources: [],
-    status: 'fallback',
-    model: 'deterministic-fallback',
-  }
+  throw createCareerAssistantProviderError(lastResult)
 }
 
 async function handleCareerChat(req, res) {
+  const requestCancellation = createClientDisconnectSignal(req, res)
+  let actualConversationId = null
+  let actualStudentId = null
+  let userMessageSaved = false
   try {
     const payload = await getJsonBody(req)
     const user = await getAuthenticatedUser(req)
@@ -1893,7 +1957,7 @@ async function handleCareerChat(req, res) {
       sendJson(res, 403, errorResponse('You can only use the career assistant with your own profile.', 403))
       return
     }
-    const actualStudentId = user.id
+    actualStudentId = user.id
     const profile = await getStudentProfile(actualStudentId)
     if (!profile || !['student', 'graduate'].includes(profile.role)) {
       sendJson(res, 403, errorResponse('The career assistant is available to student and graduate accounts.', 403))
@@ -1906,9 +1970,8 @@ async function handleCareerChat(req, res) {
       return
     }
 
-    const resolvedContext = await fetchStudentContext(actualStudentId, context)
+    const resolvedContext = await fetchStudentContext(actualStudentId, context, isJobSearchQuestion(question), req)
     const summary = buildContextSummary(resolvedContext)
-    let actualConversationId = null
     if (conversationId && supabaseAdmin) {
       const conversation = await getOwnedConversation(actualStudentId, conversationId)
       if (!conversation) {
@@ -1930,9 +1993,6 @@ async function handleCareerChat(req, res) {
       })
     }
 
-    const result = await generateGeminiReply(question, summary, history, req)
-    if (result.status === 'fallback' && req?.aiMonitoring) req.aiMonitoring.requestOutcome = 'fallback'
-    let conversations = []
     if (supabaseAdmin) {
       try {
         if (!actualConversationId) {
@@ -1941,6 +2001,26 @@ async function handleCareerChat(req, res) {
         }
         if (actualConversationId) {
           await saveConversationMessage(actualConversationId, 'user', question)
+          userMessageSaved = true
+        }
+      } catch (error) {
+        console.error('[ai] Unable to save career chat user message.', {
+          requestId: req?.skillbridgeRequestId,
+          errorName: error?.name || 'Error',
+          errorCode: typeof error?.code === 'string' && /^[A-Z0-9_-]{2,40}$/i.test(error.code)
+            ? error.code
+            : undefined,
+        })
+      }
+    }
+
+    const result = await generateGeminiReply(question, summary, history, req, requestCancellation.signal)
+    if (requestCancellation.signal.aborted) return
+    if (result.status === 'fallback' && req?.aiMonitoring) req.aiMonitoring.requestOutcome = 'fallback'
+    let conversations = []
+    if (supabaseAdmin) {
+      try {
+        if (actualConversationId && userMessageSaved) {
           await saveConversationMessage(actualConversationId, 'assistant', result.message, {
             actions: result.actions || [],
             sources: result.sources || [],
@@ -1972,14 +2052,60 @@ async function handleCareerChat(req, res) {
       },
     })
   } catch (error) {
+    if (requestCancellation.signal.aborted) return
+
+    const statusCode = Number.isInteger(error?.statusCode) ? error.statusCode : 500
+    const errorCode = typeof error?.code === 'string' && /^AI_[A-Z_]{2,40}$/.test(error.code)
+      ? error.code
+      : undefined
+    if (Number.isFinite(error?.retryAfterMs) && error.retryAfterMs > 0) {
+      res.setHeader('Retry-After', String(Math.max(1, Math.ceil(error.retryAfterMs / 1000))))
+    }
+    if (req?.aiMonitoring && error?.providerReason) {
+      req.aiMonitoring.errorCategory = error.providerReason
+      req.aiMonitoring.requestOutcome = 'failure'
+    }
     console.error('[ai] Unable to process career chat.', {
       requestId: req?.skillbridgeRequestId,
       errorName: error?.name || 'Error',
       errorCode: typeof error?.code === 'string' && /^[A-Z0-9_-]{2,40}$/i.test(error.code)
         ? error.code
         : undefined,
+      providerReason: error?.providerReason,
+      httpStatus: statusCode,
     })
-    sendJson(res, 500, errorResponse('Unable to process your request right now.', 500))
+    let conversations = []
+    if (actualStudentId && supabaseAdmin) {
+      try {
+        conversations = await listConversations(actualStudentId)
+      } catch (historyError) {
+        console.error('[ai] Unable to reload career chat history after a failed reply.', {
+          requestId: req?.skillbridgeRequestId,
+          errorName: historyError?.name || 'Error',
+          errorCode: typeof historyError?.code === 'string' && /^[A-Z0-9_-]{2,40}$/i.test(historyError.code)
+            ? historyError.code
+            : undefined,
+        })
+      }
+    }
+    sendJson(res, statusCode, {
+      ok: false,
+      error: typeof error?.safeMessage === 'string'
+        ? error.safeMessage
+        : statusCode === 500
+          ? 'Unable to process your request right now.'
+          : 'The assistant is temporarily unavailable. Please try again later.',
+      statusCode,
+      ...(errorCode ? { code: errorCode } : {}),
+      ...(actualConversationId ? {
+        data: {
+          conversationId: actualConversationId,
+          conversations: normalizeConversationList(conversations),
+        },
+      } : {}),
+    })
+  } finally {
+    requestCancellation.dispose()
   }
 }
 
