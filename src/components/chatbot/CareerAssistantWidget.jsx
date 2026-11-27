@@ -199,7 +199,7 @@ export function CareerAssistantWidget() {
   }, [context])
 
   const handleSend = async (messageToSend = input) => {
-    const question = String(messageToSend || '').trim()
+    const question = typeof messageToSend === 'string' ? messageToSend.trim() : ''
     if (!question || sending || loadingHistory || activeRequestController.current) return
 
     const nextMessage = {
@@ -492,7 +492,7 @@ export function CareerAssistantWidget() {
             placeholder="Ask me anything..."
             className="max-h-28 min-h-[44px] flex-1 resize-none rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-700 outline-none transition focus:border-sky-400 focus:bg-white"
           />
-          <Button type="button" size="md" onClick={handleSend} disabled={!input.trim() || sending || loadingHistory} className="h-[44px] rounded-2xl px-3">
+          <Button type="button" size="md" onClick={() => handleSend()} disabled={!input.trim() || sending || loadingHistory} className="h-[44px] rounded-2xl px-3">
             <SendHorizonal size={16} />
             <span className="hidden sm:inline">Send</span>
           </Button>
