@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
 import { readFile, mkdtemp, rm } from 'node:fs/promises'
-import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -19,17 +17,6 @@ const adminPaths = [
   '/admin/analytics',
   '/admin/settings',
 ]
-
-async function getAvailablePort() {
-  const listener = net.createServer()
-  listener.listen(0, '127.0.0.1')
-  await once(listener, 'listening')
-  const { port } = listener.address()
-  await new Promise((resolve, reject) => {
-    listener.close((error) => error ? reject(error) : resolve())
-  })
-  return port
-}
 
 test('Cloudflare admin rewrites support direct navigation and refresh without capturing APIs or assets', async () => {
   const redirectRules = await readFile(path.join(projectRoot, 'public', '_redirects'), 'utf8')
@@ -56,14 +43,14 @@ test('Cloudflare admin rewrites support direct navigation and refresh without ca
     })
     assert.equal(await readFile(path.join(outputDirectory, '_redirects'), 'utf8'), redirectRules)
 
-    const port = await getAvailablePort()
     server = await preview({
       configFile: path.join(projectRoot, 'vite.config.js'),
       root: projectRoot,
-      preview: { host: '127.0.0.1', port, strictPort: true },
+      preview: { host: '127.0.0.1', port: 0, strictPort: true },
       build: { outDir: outputDirectory },
     })
 
+    const { port } = server.httpServer.address()
     const baseUrl = `http://127.0.0.1:${port}`
     let appHtml
     for (const route of adminPaths) {
