@@ -30,12 +30,15 @@ The Vercel deployment uses the Vite static build plus the shared Node.js functio
 Set these Vercel environment variables for the required environments, then redeploy:
 
 - `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` for the browser client. Never use a service-role key for either variable.
+- `VITE_APP_SITE_URL` set to the stable production site URL (not a deployment-specific preview URL) so password-reset emails always return to an active deployment.
 - `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and `GEMINI_API_KEY` for the server function. Keep these server-only and do not prefix them with `VITE_`.
 - `GEMINI_REQUEST_TIMEOUT_MS` is optional; it controls each Career Assistant provider attempt (default `25000`, accepted range `5000`–`30000`). The full Gemini generation budget is capped at 35 seconds, below this repository's 60-second Vercel function limit.
 - `RATE_LIMIT_HASH_SECRET` as a random secret.
 - `CORS_ALLOWED_ORIGINS` for any custom domains or external frontend origins. Vercel preview and production project domains are added from Vercel's runtime environment.
 
 Leave both `VITE_API_BASE_URL` and the legacy `VITE_AI_API_URL` unset to use the Vercel API function. Do not set either to `localhost` on Vercel: Vite embeds these values at build time, and an invalid value prevents the browser from sending API requests. If the frontend uses a separately deployed Render API instead, set `VITE_API_BASE_URL` to that API's public HTTPS URL and add the exact Vercel frontend origin(s) to the Render API's `CORS_ALLOWED_ORIGINS`. The Vercel API health check is available at `/api/health`.
+
+In Supabase Authentication URL settings, set the Site URL to the same stable production URL and add its `/reset-password` URL to the redirect allowlist. Password-reset emails requested from preview deployments use `VITE_APP_SITE_URL` and open the reset form on the stable site.
 
 The Render blueprint currently uses its Free plan. Free web services can spin down when idle and take roughly a minute to cold-start; application-level timeout tuning cannot remove that hosting delay. Use an always-on Render plan for consistently low first-request latency. Production Gemini credentials and actual provider connectivity must be confirmed in the hosting dashboard and logs; they cannot be validated from this repository alone.
 

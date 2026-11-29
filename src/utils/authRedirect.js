@@ -36,12 +36,10 @@ export function buildResetPasswordRedirectUrl({ origin, baseUrl = '/', configure
   if (configured) {
     try {
       const configuredUrl = new URL(configured)
+      const configuredPath = configuredUrl.pathname.replace(/\/+$/, '')
+      const isLocalHost = ['localhost', '127.0.0.1', '[::1]'].includes(configuredUrl.hostname)
 
-      // A stale build-time site URL (for example localhost baked into a
-      // production bundle) would make Supabase reject the redirect and fall
-      // back to the Site URL root, skipping the reset form entirely.
-      if (configuredUrl.origin === currentOrigin) {
-        const configuredPath = configuredUrl.pathname.replace(/\/+$/, '')
+      if (configuredUrl.origin === currentOrigin || (!isLocalHost && ['http:', 'https:'].includes(configuredUrl.protocol))) {
         if (configuredPath) basePath = configuredPath
         return `${configuredUrl.origin}${basePath}${RESET_PASSWORD_PATH}`
       }

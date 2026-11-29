@@ -66,14 +66,25 @@ test('keeps a configured sub-path when it belongs to the live origin', () => {
   )
 })
 
-test('ignores a stale configured site URL from another origin', () => {
+test('uses the configured production site URL from a temporary deployment origin', () => {
   assert.equal(
     buildResetPasswordRedirectUrl({
-      origin: 'https://skillbridge-malawi1-johnrayon158-7510s-projects.vercel.app',
+      origin: 'https://skillbridge-preview-abc.vercel.app',
+      baseUrl: '/',
+      configuredSiteUrl: 'https://skillbridge.example.com',
+    }),
+    'https://skillbridge.example.com/reset-password',
+  )
+})
+
+test('ignores a stale localhost site URL in a production build', () => {
+  assert.equal(
+    buildResetPasswordRedirectUrl({
+      origin: 'https://skillbridge.example.com',
       baseUrl: '/',
       configuredSiteUrl: 'http://localhost:5179',
     }),
-    'https://skillbridge-malawi1-johnrayon158-7510s-projects.vercel.app/reset-password',
+    'https://skillbridge.example.com/reset-password',
   )
 })
 
