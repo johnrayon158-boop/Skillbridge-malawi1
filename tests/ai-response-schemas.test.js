@@ -383,16 +383,22 @@ test('cancels a transient retry during backoff and retries network failure while
 })
 
 test('aborts a slow Gemini attempt and keeps concurrent retry budgets independent', async () => {
-  const slow = await requestGeminiJson({
-    prompt: 'Return JSON.',
-    timeoutMs: 20,
-    validate: () => null,
-    send: async (_prompt, { signal }) => new Promise((_resolve, reject) => {
-      const abort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
-      signal.addEventListener('abort', abort, { once: true })
-      if (signal.aborted) abort()
-    }),
-  })
+  const keepAlive = setTimeout(() => {}, 100)
+  let slow
+  try {
+    slow = await requestGeminiJson({
+      prompt: 'Return JSON.',
+      timeoutMs: 20,
+      validate: () => null,
+      send: async (_prompt, { signal }) => new Promise((_resolve, reject) => {
+        const abort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+        signal.addEventListener('abort', abort, { once: true })
+        if (signal.aborted) abort()
+      }),
+    })
+  } finally {
+    clearTimeout(keepAlive)
+  }
   assert.equal(slow.reason, 'timeout')
   assert.equal(slow.attempts, 1)
 
