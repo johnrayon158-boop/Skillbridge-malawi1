@@ -39,6 +39,7 @@ test('Cloudflare admin rewrites support direct navigation and refresh without ca
     await build({
       configFile: path.join(projectRoot, 'vite.config.js'),
       root: projectRoot,
+      base: '/',
       build: { outDir: outputDirectory, emptyOutDir: true },
     })
     assert.equal(await readFile(path.join(outputDirectory, '_redirects'), 'utf8'), redirectRules)
@@ -46,6 +47,7 @@ test('Cloudflare admin rewrites support direct navigation and refresh without ca
     server = await preview({
       configFile: path.join(projectRoot, 'vite.config.js'),
       root: projectRoot,
+      base: '/',
       preview: { host: '127.0.0.1', port: 0, strictPort: true },
       build: { outDir: outputDirectory },
     })
