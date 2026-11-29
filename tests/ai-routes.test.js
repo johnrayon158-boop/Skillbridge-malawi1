@@ -243,105 +243,105 @@ test('career simulation rejects skills that are not required by the selected car
     targetCareerId: 'career-1',
     completedSkills: ['Unrelated skill'],
   })
-
-  test('skills-gap endpoint compares current and required proficiency levels', async () => {
-    const { call } = createHarness()
-    const response = await call('/api/ai/skills-gap', { targetCareerId: 'career-1' })
-    const statistics = response.payload.data.gaps.find((item) => item.name === 'Statistics')
-
-    assert.equal(response.status, 200)
-    assert.equal(statistics.gap, 'missing')
-    assert.equal(statistics.currentLevel, 'Not assessed')
-    assert.equal(statistics.requiredLevel, 'Intermediate')
-    assert.equal(statistics.severity, 'high')
-  })
-
-  test('skills-gap endpoint reports present skills whose proficiency is below the requirement', async () => {
-    const data = {
-      ...studentData,
-      skills: [{ name: 'SQL', level: 'intermediate' }],
-    }
-    const { call } = createHarness({ data })
-    const response = await call('/api/ai/skills-gap', { targetJobId: 'job-1' })
-    const sql = response.payload.data.gaps.find((item) => item.name === 'SQL')
-
-    assert.equal(response.status, 200)
-    assert.equal(sql.gap, 'insufficient')
-    assert.equal(sql.currentLevel, 'Intermediate')
-    assert.equal(sql.requiredLevel, 'Advanced')
-    assert.equal(sql.severity, 'medium')
-  })
-
-  test('learning recommendations link only to matched database resources', async () => {
-    const { call } = createHarness()
-    const response = await call('/api/ai/learning-recommendations', { targetCareerId: 'career-1' })
-    const statistics = response.payload.data.recommendations.find((item) => item.skill === 'Statistics')
-
-    assert.equal(response.status, 200)
-    assert.equal(statistics.resource_id, 'resource-1')
-    assert.equal(statistics.resource_url, 'https://example.edu/statistics')
-    assert.equal(statistics.title, 'Statistics course')
-  })
-
-  test('skills-gap and learning recommendations handle profiles without skills or assessments', async () => {
-    const data = { ...studentData, skills: [], assessments: [], resources: [] }
-    const { call } = createHarness({ data })
-    const gapsResponse = await call('/api/ai/skills-gap', { targetCareerId: 'career-1' })
-    const recommendationsResponse = await call('/api/ai/learning-recommendations', { targetCareerId: 'career-1' })
-
-    assert.equal(gapsResponse.status, 200)
-    assert.equal(gapsResponse.payload.data.gaps.length, 2)
-    assert.ok(gapsResponse.payload.data.gaps.every((item) => item.gap === 'missing'))
-    assert.equal(recommendationsResponse.status, 200)
-    assert.ok(recommendationsResponse.payload.data.recommendations.every((item) => item.resource_id === null && !item.resource_url))
-  })
-
-  test('learning recommendations reject requests without a career or job target', async () => {
-    const { call } = createHarness()
-    const response = await call('/api/ai/learning-recommendations', {})
-    assert.equal(response.status, 400)
-    assert.match(response.payload.error, /Choose a career or job/)
-  })
-
-  test('job matching persists explained results and filters invalid or ineligible opportunities', async () => {
-    const data = {
-      ...studentData,
-      profile: { role: 'student', student_profiles: [{ education_level: 'Bachelor', candidate_type: 'student' }] },
-    }
-    const jobs = [
-      { ...requiredJob, employment_type: 'internship' },
-      { ...requiredJob, id: 'job-fulltime', employment_type: 'full_time' },
-      { ...requiredJob, id: 'job-graduate', employment_type: 'graduate' },
-      { ...requiredJob, id: 'job-closed', employment_type: 'internship', status: 'closed' },
-      { ...requiredJob, id: 'job-expired', employment_type: 'internship', application_deadline: '2000-01-01' },
-    ]
-    const { call, getSavedMatches } = createHarness({ data, jobs })
-    const response = await call('/api/ai/job-match', {})
-    const matches = response.payload.data.matches
-
-    assert.equal(response.status, 200)
-    assert.deepEqual(matches.map((item) => item.job_id), ['job-1', 'job-fulltime'])
-    assert.ok(Object.hasOwn(matches[0].factors, 'skills'))
-    assert.ok(Object.hasOwn(matches[0], 'strong_matches'))
-    assert.ok(Object.hasOwn(matches[0], 'developing_skills'))
-    assert.ok(Object.hasOwn(matches[0], 'missing_requirements'))
-    assert.deepEqual(getSavedMatches().matches.map((item) => item.job_id), ['job-1', 'job-fulltime'])
-    assert.equal(getSavedMatches().userId, 'student-1')
-  })
-
-  test('job matching permits graduate candidates to see graduate-eligible published job types', async () => {
-    const data = {
-      ...studentData,
-      profile: { role: 'graduate', student_profiles: [{ candidate_type: 'graduate' }] },
-    }
-    const jobs = [
-      { ...requiredJob, employment_type: 'full_time' },
-      { ...requiredJob, id: 'student-internship', employment_type: 'internship' },
-    ]
-    const { call } = createHarness({ role: 'graduate', data, jobs })
-    const response = await call('/api/ai/job-match', {})
-    assert.deepEqual(response.payload.data.matches.map((item) => item.job_id), ['job-1', 'student-internship'])
-  })
   assert.equal(response.status, 400)
   assert.match(response.payload.error, /Only skills required/)
+})
+
+test('skills-gap endpoint compares current and required proficiency levels', async () => {
+  const { call } = createHarness()
+  const response = await call('/api/ai/skills-gap', { targetCareerId: 'career-1' })
+  const statistics = response.payload.data.gaps.find((item) => item.name === 'Statistics')
+
+  assert.equal(response.status, 200)
+  assert.equal(statistics.gap, 'missing')
+  assert.equal(statistics.currentLevel, 'Not assessed')
+  assert.equal(statistics.requiredLevel, 'Intermediate')
+  assert.equal(statistics.severity, 'high')
+})
+
+test('skills-gap endpoint reports present skills whose proficiency is below the requirement', async () => {
+  const data = {
+    ...studentData,
+    skills: [{ name: 'SQL', level: 'intermediate' }],
+  }
+  const { call } = createHarness({ data })
+  const response = await call('/api/ai/skills-gap', { targetJobId: 'job-1' })
+  const sql = response.payload.data.gaps.find((item) => item.name === 'SQL')
+
+  assert.equal(response.status, 200)
+  assert.equal(sql.gap, 'insufficient')
+  assert.equal(sql.currentLevel, 'Intermediate')
+  assert.equal(sql.requiredLevel, 'Advanced')
+  assert.equal(sql.severity, 'medium')
+})
+
+test('learning recommendations link only to matched database resources', async () => {
+  const { call } = createHarness()
+  const response = await call('/api/ai/learning-recommendations', { targetCareerId: 'career-1' })
+  const statistics = response.payload.data.recommendations.find((item) => item.skill === 'Statistics')
+
+  assert.equal(response.status, 200)
+  assert.equal(statistics.resource_id, 'resource-1')
+  assert.equal(statistics.resource_url, 'https://example.edu/statistics')
+  assert.equal(statistics.title, 'Statistics course')
+})
+
+test('skills-gap and learning recommendations handle profiles without skills or assessments', async () => {
+  const data = { ...studentData, skills: [], assessments: [], resources: [] }
+  const { call } = createHarness({ data })
+  const gapsResponse = await call('/api/ai/skills-gap', { targetCareerId: 'career-1' })
+  const recommendationsResponse = await call('/api/ai/learning-recommendations', { targetCareerId: 'career-1' })
+
+  assert.equal(gapsResponse.status, 200)
+  assert.equal(gapsResponse.payload.data.gaps.length, 2)
+  assert.ok(gapsResponse.payload.data.gaps.every((item) => item.gap === 'missing'))
+  assert.equal(recommendationsResponse.status, 200)
+  assert.ok(recommendationsResponse.payload.data.recommendations.every((item) => item.resource_id === null && !item.resource_url))
+})
+
+test('learning recommendations reject requests without a career or job target', async () => {
+  const { call } = createHarness()
+  const response = await call('/api/ai/learning-recommendations', {})
+  assert.equal(response.status, 400)
+  assert.match(response.payload.error, /Choose a career or job/)
+})
+
+test('job matching persists explained results and filters invalid or ineligible opportunities', async () => {
+  const data = {
+    ...studentData,
+    profile: { role: 'student', student_profiles: [{ education_level: 'Bachelor', candidate_type: 'student' }] },
+  }
+  const jobs = [
+    { ...requiredJob, employment_type: 'internship' },
+    { ...requiredJob, id: 'job-fulltime', employment_type: 'full_time' },
+    { ...requiredJob, id: 'job-graduate', employment_type: 'graduate' },
+    { ...requiredJob, id: 'job-closed', employment_type: 'internship', status: 'closed' },
+    { ...requiredJob, id: 'job-expired', employment_type: 'internship', application_deadline: '2000-01-01' },
+  ]
+  const { call, getSavedMatches } = createHarness({ data, jobs })
+  const response = await call('/api/ai/job-match', {})
+  const matches = response.payload.data.matches
+
+  assert.equal(response.status, 200)
+  assert.deepEqual(matches.map((item) => item.job_id), ['job-1', 'job-fulltime'])
+  assert.ok(Object.hasOwn(matches[0].factors, 'skills'))
+  assert.ok(Object.hasOwn(matches[0], 'strong_matches'))
+  assert.ok(Object.hasOwn(matches[0], 'developing_skills'))
+  assert.ok(Object.hasOwn(matches[0], 'missing_requirements'))
+  assert.deepEqual(getSavedMatches().matches.map((item) => item.job_id), ['job-1', 'job-fulltime'])
+  assert.equal(getSavedMatches().userId, 'student-1')
+})
+
+test('job matching permits graduate candidates to see graduate-eligible published job types', async () => {
+  const data = {
+    ...studentData,
+    profile: { role: 'graduate', student_profiles: [{ candidate_type: 'graduate' }] },
+  }
+  const jobs = [
+    { ...requiredJob, employment_type: 'full_time' },
+    { ...requiredJob, id: 'student-internship', employment_type: 'internship' },
+  ]
+  const { call } = createHarness({ role: 'graduate', data, jobs })
+  const response = await call('/api/ai/job-match', {})
+  assert.deepEqual(response.payload.data.matches.map((item) => item.job_id), ['job-1', 'student-internship'])
 })
