@@ -12,8 +12,8 @@ import {
 test('rate-limit policies distinguish sensitive AI, search, upload, and general API requests', () => {
   assert.deepEqual(getRateLimitRule('POST', '/api/ai/cv-analysis'), {
     scope: 'cv-analysis',
-    limit: 4,
-    ipLimit: 12,
+    limit: 12,
+    ipLimit: 30,
     windowSeconds: 900,
   })
   assert.equal(getRateLimitRule('POST', '/api/ai/career-chat').limit, 12)

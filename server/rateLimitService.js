@@ -30,7 +30,7 @@ export function getRateLimitRule(method, pathname) {
       : { scope: 'career-chat-history-read', limit: 60, ipLimit: 180, windowSeconds: 60 }
   }
   if (pathname === '/api/ai/cv-analysis' && method === 'POST') {
-    return { scope: 'cv-analysis', limit: 4, ipLimit: 12, windowSeconds: 15 * 60 }
+    return { scope: 'cv-analysis', limit: 12, ipLimit: 30, windowSeconds: 15 * 60 }
   }
   if (pathname.startsWith('/api/ai/cv-analysis')) {
     return { scope: 'cv-analysis-history', limit: 60, ipLimit: 180, windowSeconds: 60 }
