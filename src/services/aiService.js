@@ -2,6 +2,7 @@ import { supabase } from './supabase'
 import { createDebugReference } from '../utils/requestError'
 import { API_CONFIGURATION_ERROR, resolveApiBaseUrl } from '../utils/apiBaseUrl.js'
 import { requestWithSessionRefresh } from '../utils/sessionRequest.js'
+import { CV_DOCUMENT_MIME_TYPES, getCvDocumentFormat } from '../utils/cvDocumentFormats.js'
 
 const AI_API_BASE = resolveApiBaseUrl({
   apiBaseUrl: import.meta.env.VITE_API_BASE_URL,
@@ -263,23 +264,16 @@ export const aiService = {
   },
 
   async uploadCvDocument(userId, file) {
-    const extension = file.name.split('.').pop()?.toLowerCase()
-    const mimeTypes = {
-      pdf: 'application/pdf',
-      docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    }
-    const mimeType = mimeTypes[extension]
-    if (!mimeType || (file.type && file.type !== mimeType)) {
-      throw new Error('Choose a PDF or DOCX CV file.')
-    }
+    const format = getCvDocumentFormat(file.name, file.type)
+    if (!format) throw new Error('Choose a PDF, DOC, DOCX, TXT, RTF, ODT, PNG, or JPG CV file.')
     if (!file.size || file.size > 10 * 1024 * 1024) {
       throw new Error('CV files must be smaller than 10 MB.')
     }
 
-    const documentPath = `${userId}/${window.crypto.randomUUID()}.${extension}`
+    const documentPath = `${userId}/${window.crypto.randomUUID()}${format.extension}`
     const { error: uploadError } = await supabase.storage
       .from('cv-documents')
-      .upload(documentPath, file, { contentType: mimeType, upsert: false })
+      .upload(documentPath, file, { contentType: format.mimeType, upsert: false })
     if (uploadError) throw new Error(uploadError.message || 'Unable to upload your CV.')
 
     const { data, error } = await supabase
@@ -288,7 +282,7 @@ export const aiService = {
         user_id: userId,
         storage_path: documentPath,
         original_filename: file.name.slice(0, 180),
-        mime_type: mimeType,
+        mime_type: format.mimeType,
         file_size_bytes: file.size,
       })
       .select('id, original_filename, mime_type, file_size_bytes, created_at')
@@ -308,7 +302,7 @@ export const aiService = {
     return {
       documents: Array.isArray(data?.documents) ? data.documents.filter((item) => (
         isRecord(item) && typeof item.id === 'string' && typeof item.original_filename === 'string' &&
-        ['application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'].includes(item.mime_type)
+        CV_DOCUMENT_MIME_TYPES.includes(item.mime_type)
       )).map((item) => ({ ...item, created_at: safeDate(item.created_at) })) : [],
       analyses: Array.isArray(data?.analyses) ? data.analyses.filter((item) => (
         isRecord(item) && typeof item.id === 'string' && isRecord(item.analysis_result)

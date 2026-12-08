@@ -13,15 +13,18 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@napi-rs/canvas": "^1.2.1",
     "@supabase/supabase-js": "^2.117.2",
     "@tailwindcss/vite": "^4.3.3",
     "fflate": "^0.8.3",
     "lucide-react": "^1.49.0",
-    "pdf-parse": "^1.1.1",
+    "pdfjs-dist": "^6.5.438",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "react-router-dom": "^7.18.4",
-    "tailwindcss": "^4.3.3"
+    "tailwindcss": "^4.3.3",
+    "tesseract.js": "^7.0.0",
+    "word-extractor": "^1.0.4"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

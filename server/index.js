@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { createClient } from '@supabase/supabase-js'
 import { getEmailDeliveryStatus } from './services/notifications/emailService.js'
-import { extractCvText } from './cvDocumentParser.js'
+import { CvDocumentParseError, extractCvText } from './cvDocumentParser.js'
 import {
   createSystemHealthService,
   createSystemIncidentRecorder,
@@ -53,6 +53,7 @@ import {
   filterRecommendationSkillNames,
   isSelectableSkill,
 } from '../src/utils/skillCatalog.js'
+import { getCvDocumentFormat } from '../src/utils/cvDocumentFormats.js'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -1524,6 +1525,7 @@ function calculateCvMatch(cvText, context) {
 async function runCvAnalysis(userId, payload, req) {
   const { documentId, targetType, targetId, includePortfolio = true } = payload
   if (typeof documentId !== 'string') throw new Error('Select a saved CV or upload one first.')
+  if (!supabaseAdmin) throw new Error('CV analysis is temporarily unavailable.')
   const { data: document, error: documentError } = await supabaseAdmin
     .from('cv_documents')
     .select('id, storage_path, original_filename, mime_type, file_size_bytes')
@@ -1538,17 +1540,13 @@ async function runCvAnalysis(userId, payload, req) {
 
   const storagePath = document.storage_path
   const filename = cleanCvFilename(document.original_filename)
-  const extension = path.extname(filename).toLowerCase()
-  const allowedMimeType = extension === '.pdf'
-    ? 'application/pdf'
-    : extension === '.docx'
-      ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-      : null
-  if (!allowedMimeType || document.mime_type !== allowedMimeType) throw new Error('Upload a PDF or DOCX CV file.')
+  const format = getCvDocumentFormat(filename)
+  if (!format || document.mime_type !== format.mimeType) {
+    throw new Error('Upload a PDF, DOC, DOCX, TXT, RTF, ODT, PNG, or JPG CV file.')
+  }
   if (typeof storagePath !== 'string' || !storagePath.startsWith(`${userId}/`) || storagePath.includes('..') || storagePath.includes('\\')) {
     throw new Error('The selected CV file does not belong to your account.')
   }
-  if (!supabaseAdmin) throw new Error('CV analysis is temporarily unavailable.')
 
   const { data: storedFile, error: downloadError } = await supabaseAdmin.storage.from('cv-documents').download(storagePath)
   if (downloadError || !storedFile) {
@@ -1559,13 +1557,16 @@ async function runCvAnalysis(userId, payload, req) {
   const buffer = Buffer.from(await storedFile.arrayBuffer())
   let cvText
   try {
-    cvText = (await extractCvText(buffer, extension)).replace(/\0/g, '').slice(0, 40000)
+    cvText = (await extractCvText(buffer, format.extension)).replace(/\0/g, '').slice(0, 40000)
   } catch (error) {
-    if (error.message.startsWith('Only ') || error.message.startsWith('The uploaded file')) throw error
-    console.error('[ai] Unable to extract uploaded CV text.', { errorName: error?.name || 'Error' })
-    throw new Error('We could not read this CV file. Please upload a valid text-based PDF or DOCX document.', { cause: error })
+    console.error('[ai] Unable to extract uploaded CV text.', {
+      requestId: req?.skillbridgeRequestId,
+      errorName: error?.name || 'Error',
+    })
+    if (error instanceof CvDocumentParseError) throw error
+    throw new CvDocumentParseError('We could not read this CV file. Check that it is a valid supported document.', { cause: error })
   }
-  if (cvText.trim().length < 80) throw new Error('We could not extract enough text from this CV. Check that it is a text-based PDF or DOCX file.')
+  if (cvText.trim().length < 80) throw new Error('We could not extract enough text from this CV. Check that the document contains readable text.')
 
   const context = await loadAnalysisContext(userId, targetType, targetId, includePortfolio)
   const deterministic = calculateCvMatch(cvText, context)
@@ -1669,7 +1670,7 @@ ${JSON.stringify(safeDocumentText)}
       user_id: userId,
       document_id: document.id,
       original_filename: filename,
-      mime_type: allowedMimeType,
+      mime_type: format.mimeType,
       target_type: targetType,
       target_id: targetId || null,
       target_title: context.target.title,

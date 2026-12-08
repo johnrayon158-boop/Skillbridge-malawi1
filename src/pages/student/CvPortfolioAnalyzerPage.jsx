@@ -11,6 +11,7 @@ import { careerService } from '../../services/careerService'
 import { jobService } from '../../services/jobService'
 import { portfolioService } from '../../services/portfolioService'
 import { studentService } from '../../services/studentService'
+import { CV_DOCUMENT_ACCEPT } from '../../utils/cvDocumentFormats.js'
 
 const inputClass = 'w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-800 outline-none transition focus:border-sky-500 focus:ring-2 focus:ring-sky-100'
 const EMPTY_JOBS = []
@@ -298,10 +299,10 @@ export default function CvPortfolioAnalyzerPage() {
                   <label className={`inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-sm font-semibold text-sky-800 hover:bg-sky-100 ${uploading ? 'pointer-events-none opacity-60' : ''}`}>
                     {uploading ? <LoaderCircle size={17} className="animate-spin" aria-hidden="true" /> : <UploadCloud size={17} aria-hidden="true" />}
                     <span className="hidden sm:inline">{uploading ? 'Uploading' : 'Upload CV'}</span>
-                    <input className="sr-only" type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={handleUpload} disabled={uploading} aria-label="Upload a PDF or DOCX CV" />
+                    <input className="sr-only" type="file" accept={CV_DOCUMENT_ACCEPT} onChange={handleUpload} disabled={uploading} aria-label="Upload a CV document or image" />
                   </label>
                 </div>
-                <p className="mt-2 text-xs text-slate-500">PDF or DOCX · maximum 10 MB · private to your account</p>
+                <p className="mt-2 text-xs text-slate-500">PDF, DOC, DOCX, TXT, RTF, ODT, PNG, or JPG · maximum 10 MB · private to your account. Scanned PDFs and images are processed with OCR.</p>
               </div>
             </div>
 

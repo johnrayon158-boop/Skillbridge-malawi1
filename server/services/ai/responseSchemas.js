@@ -1,3 +1,5 @@
+import { CV_DOCUMENT_MIME_TYPES } from '../../../src/utils/cvDocumentFormats.js'
+
 const CHAT_ACTION_ROUTES = new Set([
   '/student/career',
   '/student/skills/gaps',
@@ -319,7 +321,7 @@ export function normalizeSkillGaps(value) {
 
 function normalizeDocument(value) {
   if (!isRecord(value) || !isNonEmptyString(value.id) || !isNonEmptyString(value.original_filename) ||
-      !['application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'].includes(value.mime_type)) return null
+      !CV_DOCUMENT_MIME_TYPES.includes(value.mime_type)) return null
   return {
     id: value.id,
     original_filename: boundedString(value.original_filename, 180),

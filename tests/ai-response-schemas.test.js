@@ -549,10 +549,15 @@ test('builds deterministic CV guidance and safely repairs malformed history', ()
   assert.deepEqual(detail.messages[0].metadata.actions, [])
 
   const history = normalizeCvHistory({
-    documents: [null, { id: 'document-1', original_filename: 'cv.pdf', mime_type: 'application/pdf' }],
+    documents: [
+      null,
+      { id: 'document-1', original_filename: 'cv.pdf', mime_type: 'application/pdf' },
+      { id: 'document-2', original_filename: 'cv.doc', mime_type: 'application/msword' },
+      { id: 'document-3', original_filename: 'cv.png', mime_type: 'image/png' },
+    ],
     analyses: [{ id: 'analysis-1', target_title: 'Analyst', compatibility_score: 55, analysis_result: { summary: null } }],
   })
-  assert.equal(history.documents.length, 1)
+  assert.equal(history.documents.length, 3)
   assert.equal(history.analyses[0].analysis_result.status, 'fallback')
   assert.equal(history.analyses[0].analysis_result.score, 55)
 })
