@@ -70,6 +70,14 @@ export function classifyRequestError(error, { fallback = 'We could not load this
     }
   }
 
+  if (kind === 'cv-analysis' && status !== null && status >= 400) {
+    return {
+      category: 'service',
+      title: status === 400 ? 'CV analysis request was rejected' : 'CV analysis could not be completed',
+      message: message || fallback,
+    }
+  }
+
   if (kind === 'ai' || /^AI_/.test(code) || /ai service|ai_unavailable|ai_invalid_response|gemini|model unavailable|temporarily unavailable|unable to get an answer/.test(details)) {
     return {
       category: 'ai',

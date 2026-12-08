@@ -231,7 +231,7 @@ export default function CvPortfolioAnalyzerPage() {
         setHistoryError(refreshError)
       }
     } catch (analysisError) {
-      setRequestError({ error: analysisError, kind: 'ai' })
+      setRequestError({ error: analysisError, kind: 'cv-analysis' })
     } finally {
       setAnalyzing(false)
     }

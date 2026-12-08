@@ -66,3 +66,13 @@ test('identifies an invalid deployed API base instead of reporting a Gemini outa
   assert.equal(presentation.title, 'Career Assistant is not connected')
   assert.match(presentation.message, /administrator must update/)
 })
+
+test('shows the API reason for CV-analysis client errors instead of a generic AI outage', () => {
+  const error = Object.assign(new Error('We could not extract enough text from this CV.'), {
+    status: 400,
+  })
+  const presentation = classifyRequestError(error, { kind: 'cv-analysis' })
+
+  assert.equal(presentation.title, 'CV analysis request was rejected')
+  assert.equal(presentation.message, error.message)
+})

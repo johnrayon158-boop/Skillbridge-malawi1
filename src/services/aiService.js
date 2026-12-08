@@ -324,7 +324,7 @@ export const aiService = {
       },
       body: JSON.stringify(payload),
     })
-    const data = await readAiResponse(response, 'Unable to complete CV analysis.')
+    const data = await readAiResponse(response, 'Unable to complete CV analysis.', true)
     if (!isRecord(data) || typeof data.summary !== 'string' || !Number.isFinite(data.score)) {
       throw new Error('The CV analysis response was incomplete. Please try again later.')
     }
